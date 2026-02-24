@@ -1,17 +1,24 @@
 const googleTrends = require("google-trends-api");
 
-module.exports = async (req, res) => {
+function setCors(res) {
   res.setHeader("Access-Control-Allow-Origin", "*");
   res.setHeader("Access-Control-Allow-Methods", "GET,OPTIONS");
   res.setHeader("Access-Control-Allow-Headers", "Content-Type");
+  // Bra att ha när man felsöker + caching
+  res.setHeader("Cache-Control", "s-maxage=300, stale-while-revalidate");
+}
 
+module.exports = async (req, res) => {
+  setCors(res);
+
+  // Preflight
   if (req.method === "OPTIONS") {
-    return res.status(200).end();
+    return res.status(204).end();
   }
 
   try {
-    const keyword = req.query.keyword;
-    const geo = req.query.geo || "SE";
+    const keyword = (req.query.keyword || "").trim();
+    const geo = (req.query.geo || "SE").trim().toUpperCase();
 
     if (!keyword) {
       return res.status(400).json({ error: "Missing keyword" });
@@ -20,43 +27,32 @@ module.exports = async (req, res) => {
     const startTime = new Date();
     startTime.setMonth(startTime.getMonth() - 12);
 
-    const interest = await googleTrends.interestOverTime({
-      keyword,
-      geo,
-      startTime
-    });
+    const [interestRaw, relatedRaw] = await Promise.all([
+      googleTrends.interestOverTime({ keyword, geo, startTime }),
+      googleTrends.relatedQueries({ keyword, geo, startTime })
+    ]);
 
-    const related = await googleTrends.relatedQueries({
-      keyword,
-      geo,
-      startTime
-    });
+    const interestJson = JSON.parse(interestRaw);
+    const relatedJson = JSON.parse(relatedRaw);
 
-    const interestJson = JSON.parse(interest);
-    const relatedJson = JSON.parse(related);
-
-    const timeline =
-      interestJson.default.timelineData.map((p) => ({
-        date: p.formattedTime,
-        value: p.value[0]
-      })) || [];
+    const timeline = (interestJson?.default?.timelineData || []).map((p) => ({
+      date: p.formattedTime,
+      value: Array.isArray(p.value) ? p.value[0] : p.value
+    }));
 
     const rising =
-      relatedJson.default.rankedList?.[1]?.rankedKeyword?.map((k) => ({
+      relatedJson?.default?.rankedList?.[1]?.rankedKeyword?.map((k) => ({
         query: k.query,
         value: k.value
       })) || [];
 
-    res.status(200).json({
-      keyword,
-      geo,
-      timeline,
-      rising
-    });
+    return res.status(200).json({ keyword, geo, timeline, rising });
   } catch (error) {
-    res.status(500).json({
+    // Se till att CORS headers alltid finns även vid error
+    setCors(res);
+    return res.status(500).json({
       error: "Failed to fetch trends",
-      details: error.message
+      details: error?.message || String(error)
     });
   }
 };
